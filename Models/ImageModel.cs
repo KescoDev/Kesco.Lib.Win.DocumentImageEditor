@@ -27,6 +27,8 @@ namespace Kesco.Lib.Win.DocumentImageEditor.Models
 		private readonly HashSet<PageModel> pagesChosen = new HashSet<PageModel>();
 		public int PagesChosenCount => pagesChosen.Count;
 		private readonly Dictionary<int, PageModel> pagesByCurrentPageNumber = new Dictionary<int, PageModel>();
+		// Do not raise PageModel events or synchronously invoke UI code while holding this lock.
+		// Event handlers can call Control.Invoke and deadlock with the UI thread waiting for pagesLocker.
 		private readonly object pagesLocker = new object();
 		private readonly List<ImageModel> imageModelsExtra = new List<ImageModel>();
 		private readonly Stack<UndoAbstract> undos = new Stack<UndoAbstract>();
@@ -1020,24 +1022,28 @@ namespace Kesco.Lib.Win.DocumentImageEditor.Models
 		public void RemoveExtraModel(ImageModel extra, int pageNumber)
 		{
 			imageModelsExtra.Remove(extra);
-			var canRemove = true;
+
+			while (true)
+			{
+				PageModel extraPage;
+
+				lock (pagesLocker)
+				{
+					extraPage = pagesAll.FirstOrDefault(x => x.ImageModelParent == extra);
+				}
+
+				if (extraPage is null)
+				{
+					break;
+				}
+
+				RemovePageConstantly(extraPage);
+			}
+
+			PageModel pageToSelect = null;
 
 			lock (pagesLocker)
 			{
-				while (canRemove)
-				{
-					var extraPage = pagesAll.FirstOrDefault(x => x.ImageModelParent == extra);
-
-					if (extraPage is PageModel pm)
-					{
-						RemovePageConstantly(pm);
-					}
-					else
-					{
-						canRemove = false;
-					}
-				}
-
 				if (pageNumber >= 0)
 				{
 					foreach (var pm in pagesAll)
@@ -1051,12 +1057,17 @@ namespace Kesco.Lib.Win.DocumentImageEditor.Models
 
 				if (pageNumber >= 0 && this.PagesByCurrentPageNumber.ContainsKey(pageNumber))
 				{
-					this.PagesByCurrentPageNumber[pageNumber].IsSelectedSingle = true;
+					pageToSelect = this.PagesByCurrentPageNumber[pageNumber];
 				}
 				else if (pagesAll.Any())
 				{
-					this.PagesByCurrentPageNumber[0].IsSelectedSingle = true;
+					pageToSelect = this.PagesByCurrentPageNumber[0];
 				}
+			}
+
+			if (pageToSelect is not null)
+			{
+				pageToSelect.IsSelectedSingle = true;
 			}
 
 			extra.Dispose(true);
@@ -1259,7 +1270,7 @@ namespace Kesco.Lib.Win.DocumentImageEditor.Models
 		{
 			pm.IsSelectedMultiple = false;
 
-			if (pagesChosen.Contains(pm))
+			lock (pagesLocker)
 			{
 				pagesChosen.Remove(pm);
 			}
@@ -1276,7 +1287,7 @@ namespace Kesco.Lib.Win.DocumentImageEditor.Models
 		/// <param name="pm"></param>
 		public void RestorePage(PageModel pm, bool raiseEvent = true)
 		{
-			if (!pagesChosen.Contains(pm))
+			lock (pagesLocker)
 			{
 				pagesChosen.Add(pm);
 			}
@@ -1292,20 +1303,24 @@ namespace Kesco.Lib.Win.DocumentImageEditor.Models
 		/// </summary>
 		public void InvertDeletedPages()
 		{
+			List<PageModel> pages;
+			HashSet<PageModel> chosen;
+
 			lock (pagesLocker)
 			{
-				var chosen = new HashSet<PageModel>(pagesChosen);//копия страниц на удаление
+				pages = [.. pagesAll];
+				chosen = new HashSet<PageModel>(pagesChosen);//копия страниц на удаление
+			}
 
-				foreach (var p in pagesAll)
+			foreach (var p in pages)
+			{
+				if (!chosen.Contains(p))
 				{
-					if (!chosen.Contains(p))
-					{
-						RestorePage(p);
-					}
-					else
-					{
-						DeletePage(p);
-					}
+					RestorePage(p);
+				}
+				else
+				{
+					DeletePage(p);
 				}
 			}
 		}
@@ -1316,24 +1331,13 @@ namespace Kesco.Lib.Win.DocumentImageEditor.Models
 		/// <param name="pm"></param>
 		private void RemovePageConstantly(PageModel pm)
 		{
+			pm.IsSelectedMultiple = false;
+
 			lock (pagesLocker)
 			{
-				pm.IsSelectedMultiple = false;
-
-				if (pagesChosen.Contains(pm))
-				{
-					pagesChosen.Remove(pm);
-				}
-
-				if (pagesAll.Contains(pm))
-				{
-					pagesAll.Remove(pm);
-				}
-
-				if (pagesByCurrentPageNumber.ContainsKey(pm.PageNumberCurrent))
-				{
-					pagesByCurrentPageNumber.Remove(pm.PageNumberCurrent);
-				}
+				pagesChosen.Remove(pm);
+				pagesAll.Remove(pm);
+				pagesByCurrentPageNumber.Remove(pm.PageNumberCurrent);
 			}
 		}
 
@@ -1352,12 +1356,16 @@ namespace Kesco.Lib.Win.DocumentImageEditor.Models
 		/// <param name="pm">выбранная для отображения станица</param>
 		public void DeselectSingleAllPagesExceptThis(PageModel pm)
 		{
+			List<PageModel> pagesToDeselect;
+
 			lock (pagesLocker)
 			{
-				foreach (var p in pagesAll.Where(x => x != pm && x.IsSelectedSingle))
-				{
-					p.IsSelectedSingle = false;
-				}
+				pagesToDeselect = [.. pagesAll.Where(x => x != pm && x.IsSelectedSingle)];
+			}
+
+			foreach (var p in pagesToDeselect)
+			{
+				p.IsSelectedSingle = false;
 			}
 		}
 
@@ -1366,12 +1374,16 @@ namespace Kesco.Lib.Win.DocumentImageEditor.Models
 		/// </summary>
 		public void SelectMultipleAllPages()
 		{
+			List<PageModel> pages;
+
 			lock (pagesLocker)
 			{
-				foreach (var p in pagesAll)
-				{
-					p.IsSelectedMultiple = true;
-				}
+				pages = [.. pagesAll];
+			}
+
+			foreach (var p in pages)
+			{
+				p.IsSelectedMultiple = true;
 			}
 		}
 
@@ -1380,12 +1392,16 @@ namespace Kesco.Lib.Win.DocumentImageEditor.Models
 		/// </summary>
 		public void DeselectMultipleAllPages()
 		{
+			List<PageModel> pages;
+
 			lock (pagesLocker)
 			{
-				foreach (var p in pagesAll)
-				{
-					p.IsSelectedMultiple = false;
-				}
+				pages = [.. pagesAll];
+			}
+
+			foreach (var p in pages)
+			{
+				p.IsSelectedMultiple = false;
 			}
 		}
 
@@ -1734,15 +1750,19 @@ namespace Kesco.Lib.Win.DocumentImageEditor.Models
 					extraImageModel?.Dispose(disposing);
 				}
 
+				List<PageModel> pagesToDispose;
+
 				lock (pagesLocker)
 				{
-					foreach (var pm in pagesAll?.Where(x => x.ImageModelParent == this))
+					pagesToDispose = [.. pagesAll.Where(x => x.ImageModelParent == this)];
+				}
+
+				foreach (var pm in pagesToDispose)
+				{
+					if (!(pm is null) && !pm.IsDisposing)
 					{
-						if (!(pm is null) && !pm.IsDisposing)
-						{
-							pm.IsSelectedSingle = false;
-							pm?.Dispose(true);
-						}
+						pm.IsSelectedSingle = false;
+						pm.Dispose(true);
 					}
 				}
 			}
