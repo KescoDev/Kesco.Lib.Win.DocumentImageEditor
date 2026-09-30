@@ -1268,12 +1268,12 @@ namespace Kesco.Lib.Win.DocumentImageEditor.Models
 		/// <param name="pm"></param>
 		public void DeletePage(PageModel pm, bool raiseEvent = true)
 		{
+			pm.IsSelectedMultiple = false;
+
 			lock (pagesLocker)
 			{
 				pagesChosen.Remove(pm);
 			}
-
-			pm.IsSelectedMultiple = false;
 
 			if (raiseEvent)
 			{
@@ -1331,14 +1331,14 @@ namespace Kesco.Lib.Win.DocumentImageEditor.Models
 		/// <param name="pm"></param>
 		private void RemovePageConstantly(PageModel pm)
 		{
+			pm.IsSelectedMultiple = false;
+
 			lock (pagesLocker)
 			{
 				pagesChosen.Remove(pm);
 				pagesAll.Remove(pm);
 				pagesByCurrentPageNumber.Remove(pm.PageNumberCurrent);
 			}
-
-			pm.IsSelectedMultiple = false;
 		}
 
 		/// <summary>
